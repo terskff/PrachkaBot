@@ -25,3 +25,5 @@ Node 24+, npm ci, npm run build. Проверки: `node node_modules/typescript
 ## Запуск
 
 У бота настроены кнопка меню и webhook. В Telegram нажмите /start, затем «Открыть прачечную». Для отдельной кнопки главного приложения в профиле можно указать URL в BotFather → Bot Settings → Configure Mini App (это дополнительная настройка; кнопка меню уже открывает Mini App).
+
+Интеграционная проверка собранного Worker: node tests/api-smoke.mjs. Тест использует отдельную временную базу Miniflare. На Windows HTTP-прокси Wrangler может выдавать ложный ответ о перезапуске для POST; прямой Worker проверен.
