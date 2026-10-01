@@ -48,3 +48,11 @@ next-env.d.ts
 !.env.example
 .dev.vars*
 *.tsbuildinfo
+
+# Google service-account credentials stay outside source control and release archives.
+prachkabot-*.json
+
+# Python cache and temporary test databases.
+__pycache__/
+*.py[cod]
+/tests/.sheets-test-*/

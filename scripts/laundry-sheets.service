@@ -1,0 +1,27 @@
+[Unit]
+Description=SPbPU laundry Google Sheets mirror
+After=network-online.target laundry.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=laundry
+Group=laundry
+EnvironmentFile=/etc/laundry-sheets/sheets.env
+ExecStart=/opt/laundry-sheets-venv/bin/python -u /opt/laundry/scripts/sheets-sync.py
+Restart=on-failure
+RestartSec=10
+StateDirectory=laundry-sheets
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/laundry-sheets
+# SQLite mode=ro still needs to create its WAL shared-memory sidecars.
+# The synchronizer uses mode=ro plus query_only and never writes booking data.
+ReadWritePaths=/var/lib/laundry-sheets /var/lib/laundry/v3/d1
+PrivateTmp=true
+TimeoutStopSec=35
+
+[Install]
+WantedBy=multi-user.target
