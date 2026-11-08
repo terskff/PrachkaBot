@@ -102,6 +102,24 @@ class SheetsSyncTest(unittest.TestCase):
             sync.read_snapshot(missing)
         self.assertFalse(missing.exists())
 
+    def test_multiple_machines_and_frozen_history(self):
+        self.sql('ALTER TABLE bookings ADD machine_id INTEGER DEFAULT 1')
+        self.sql("ALTER TABLE bookings ADD status TEXT DEFAULT 'active'")
+        self.sql('CREATE TABLE machines(id INTEGER PRIMARY KEY,kind TEXT,status TEXT,revision INTEGER)')
+        self.sql("INSERT INTO machines VALUES(1,'washer','working',1),(2,'washer','working',1),(4,'dryer','broken',1)")
+        self.sql('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?)', ('wash1', DAY['date'], 960, 1010, 'Первый', '14', '502', 1, 'active'))
+        self.sql('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?)', ('wash2', DAY['date'], 960, 1010, 'Второй', '14', '503', 2, 'active'))
+        self.sql('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?)', ('dryer', DAY['date'], 1010, 1060, 'Замороженный', '14', '502', 4, 'frozen'))
+        snapshot = sync.read_snapshot(self.database)
+        before = self.database.read_bytes()
+        rows = sync.render_rows(snapshot, DAY, NOW)
+        self.assertEqual(len(snapshot['bookings']), 2)
+        self.assertTrue(any(r[1] == 'Машинка №1 · 16:00–16:50' and r[3] == 'Первый' for r in rows))
+        self.assertTrue(any(r[1] == 'Машинка №2 · 16:00–16:50' and r[3] == 'Второй' for r in rows))
+        self.assertTrue(any(r[1] == 'Сушка №4 · 16:50–17:40' and r[2] == 'СЛОМАНА' for r in rows))
+        self.assertFalse(any('Замороженный' in r for r in rows))
+        self.assertEqual(self.database.read_bytes(), before)
+
     def test_clears_old_rows_and_does_not_evaluate_formulas(self):
         client = sync.SheetsClient.__new__(sync.SheetsClient)
         client.sheet_id,client.sheet_name,client.verified,client.previous_rows,client.capacity = 0,'Сегодня',True,5,1000

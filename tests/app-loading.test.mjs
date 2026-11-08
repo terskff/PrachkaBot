@@ -1,8 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-import {loadSchedule, waitForTelegram, notifySuccess, SCHEDULE_ERROR} from '../lib/app-loading.ts';
+import {loadSchedule, waitForTelegram, notifySuccess, SCHEDULE_ERROR, SCHEDULE_TIMEOUT_ERROR} from '../lib/app-loading.ts';
 import {createLoadDiagnostics, sanitizeLoadReport, sendLoadReport} from '../lib/load-diagnostics.ts';
+import {isData} from '../lib/app-data.ts';
+import {defaults, schedule} from '../lib/schedule.ts';
+import {bootGuard} from '../lib/boot-guard.ts';
+import {runInNewContext} from 'node:vm';
+
+test('pre-React guard reports failed modules without leaking URLs or error text', () => {
+  const listeners={}, reports=[],nodes=[];let now=0,timeout;
+  const scope={Date:{now:()=>now},Math,JSON,URL,location:{href:'https://example.com/'},setTimeout:fn=>(timeout=fn,1),clearTimeout(){},
+    window:{addEventListener:(name,fn)=>listeners[name]=fn,removeEventListener(){}},
+    document:{getElementById:()=>null,createElement:()=>({style:{},setAttribute(){},appendChild(){}}),body:{appendChild:node=>nodes.push(node)}},
+    XMLHttpRequest:class {open(){}setRequestHeader(){}send(body){reports.push(JSON.parse(body));}}};
+  runInNewContext(bootGuard,scope);
+  listeners.error({target:{tagName:'SCRIPT',src:'https://example.com/_next/static/chunks/framework-AbCd1234.js?secret=private'}});
+  listeners.unhandledrejection({reason:{name:'TypeError',message:'Importing a module script failed. private-data'}});
+  now=15001;timeout();
+  assert.equal(nodes.length,1);assert.equal(reports.length,1);
+  assert.ok(sanitizeLoadReport(reports[0]));
+  assert.equal(reports[0].events[0].asset,'framework-AbCd1234.js');
+  assert.equal(reports[0].events[1].cause,'module_fetch');
+  assert.equal(JSON.stringify(reports).includes('private'),false);
+  assert.equal(JSON.stringify(reports).includes('https:'),false);
+});
 
 const validate = value => value?.days?.length === 2;
 const data = {days: ['today', 'tomorrow']};
@@ -19,7 +41,7 @@ function browser(sdk = app()) {
 async function run(options = {}) {
   const diagnostics = createLoadDiagnostics();
   const signal = new AbortController().signal;
-  return {result: await loadSchedule({diagnostics, signal, validate, sdkTimeoutMs: 25, requestTimeoutMs: 25, ...options}), diagnostics};
+  return {result: await loadSchedule({diagnostics, signal, validate, sdkTimeoutMs: 25, requestTimeoutMs: 75, ...options}), diagnostics};
 }
 const originalFetch = globalThis.fetch;
 test.after(() => {globalThis.fetch = originalFetch; delete globalThis.window; delete globalThis.document;});
@@ -33,7 +55,9 @@ test('delayed SDK gates the first authenticated request and does not block the i
     assert.equal(options.headers['x-telegram-init-data'], 'signed-test-data');
     return Response.json(data);
   };
-  const promise = run({sdkTimeoutMs: 100});
+  // The first Response.json initializes Node's HTTP client; do not time that
+  // cold start with the tiny deadlines used by the explicit timeout tests.
+  const promise = run({sdkTimeoutMs: 100, requestTimeoutMs: 1000});
   await delay(5);
   assert.equal(calls, 0);
   assert.equal(scripts[0].async, true);
@@ -84,15 +108,15 @@ test('all optional SDK setup failures and haptic failure leave successful operat
   assert.ok(!JSON.stringify(diagnostics.snapshot()).includes('private detail'));
 });
 
-test('two hung reads are aborted, then a new manual attempt can recover', async () => {
+test('a hung read exhausts the single budget, then manual retry can recover', async () => {
   browser();
   const signals = [];
   globalThis.fetch = (_, options) => {signals.push(options.signal); return new Promise(() => {});};
   const diagnostics = createLoadDiagnostics();
-  await assert.rejects(run({diagnostics}), {message: SCHEDULE_ERROR});
-  assert.equal(signals.length, 2);
+  await assert.rejects(run({diagnostics}), {message: SCHEDULE_TIMEOUT_ERROR});
+  assert.equal(signals.length, 1);
   assert.ok(signals.every(signal => signal.aborted));
-  assert.equal(diagnostics.snapshot().events.filter(e => e.event === 'request_timeout').length, 2);
+  assert.equal(diagnostics.snapshot().events.filter(e => e.event === 'request_timeout').length, 1);
   globalThis.fetch = async () => Response.json(data);
   assert.deepEqual((await run()).result, data);
 });
@@ -101,8 +125,8 @@ test('deadline includes a response body that never finishes', async () => {
   browser();
   let calls = 0;
   globalThis.fetch = async () => {calls++; return {ok: true, json: () => new Promise(() => {})};};
-  await assert.rejects(run(), {message: SCHEDULE_ERROR});
-  assert.equal(calls, 2);
+  await assert.rejects(run(), {message: SCHEDULE_TIMEOUT_ERROR});
+  assert.equal(calls, 1);
 });
 
 test('one transient error is retried and slower successful reads remain successful', async () => {
@@ -169,4 +193,56 @@ test('diagnostics are bounded and whitelist away all supplied personal fields', 
 test('diagnostics transport failure cannot break loading', async () => {
   globalThis.fetch = async (url, options) => {assert.equal(url,'/api/diagnostics');assert.equal(options.credentials,'omit');throw new TypeError('Offline');};
   await sendLoadReport(createLoadDiagnostics().snapshot());
+});
+
+test('SDK delay and hung API share a single total deadline', async () => {
+  const scripts = browser(null);
+  globalThis.fetch = () => new Promise(() => {});
+  const start = performance.now();
+  const failed = assert.rejects(run({sdkTimeoutMs:200, requestTimeoutMs:100}), {message:SCHEDULE_TIMEOUT_ERROR});
+  await delay(60); window.Telegram = {WebApp:app()}; scripts[0].onload();
+  await failed;
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed >= 90 && elapsed < 150, `elapsed ${elapsed}`);
+});
+
+test('a retry uses only the remaining total budget', async () => {
+  browser(); let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if(calls === 1) {await delay(60); return new Response('temporary',{status:503});}
+    return new Promise(() => {});
+  };
+  const start = performance.now();
+  await assert.rejects(run({requestTimeoutMs:100}), {message:SCHEDULE_TIMEOUT_ERROR});
+  assert.equal(calls,2);
+  assert.ok(performance.now()-start < 150);
+});
+
+test('diagnostic record exceptions do not prevent a successful schedule', async () => {
+  browser(); globalThis.fetch = async () => Response.json(data);
+  const diagnostics = {record(){throw Error('telemetry');},snapshot(){throw Error('telemetry');}};
+  assert.deepEqual((await run({diagnostics})).result,data);
+});
+
+test('missing and throwing crypto APIs leave diagnostic UUIDs valid', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis,'crypto');
+  try {
+    for(const crypto of [undefined, {}, {randomUUID(){throw Error('unsupported');},getRandomValues(){throw Error('unsupported');}}]) {
+      Object.defineProperty(globalThis,'crypto',{value:crypto,configurable:true});
+      const diagnostics = createLoadDiagnostics();diagnostics.record('ui_started');
+      assert.ok(sanitizeLoadReport(diagnostics.snapshot()));
+    }
+  } finally {Object.defineProperty(globalThis,'crypto',descriptor);}
+});
+
+test('malformed schedule payloads cannot reach rendering or loop in schedule', () => {
+  const good = {today:'2026-10-01',tomorrow:'2026-10-02',nowMinutes:123,config:defaults,revision:1,
+    days:[{date:'2026-10-01',...schedule('2026-10-01',defaults)},{date:'2026-10-02',...schedule('2026-10-02',defaults)}],
+    user:null,admin:false,mine:[],occupied:[]};
+  assert.equal(isData(good),true);
+  for(const bad of [null,{}, {...good,days:[]}, {...good,config:{duration:50}}, {...good,config:{...defaults,duration:0}},
+    {...good,today:'invalid'}, {...good,occupied:[{date:'invalid',start:0,end:5}]},
+    {...good,days:[{...good.days[0],slots:[{start:NaN,end:1}]},good.days[1]]}]) assert.equal(isData(bad),false);
+  assert.throws(()=>schedule('2026-10-01',{...defaults,duration:0}),/Invalid schedule/);
 });

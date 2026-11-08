@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+await build({entryPoints:['preview/data.ts'],outfile:'outputs/slots-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
+const {machineSlots}=await import('../outputs/slots-test.mjs');
+const today='2026-10-31',tomorrow='2026-11-01';
+const regular=Array.from({length:18},(_,i)=>({start:480+i*50,end:530+i*50}));
+const imported={machine_id:4,date:today,start:1380,end:1430,surname:'Тестов'};
+const data={today,tomorrow,nowMinutes:0,tomorrowOpen:false,days:[{date:today,slots:regular},{date:tomorrow,slots:regular}],occupied:[imported]};
+const dryer={id:4,kind:'dryer',status:'working',revision:1};
+let slots=machineSlots(data,dryer,today);
+assert.equal(slots.length,19);assert.equal(slots.at(-1).state,'occupied');assert.equal(slots.at(-1).occupant.surname,'Тестов');assert.equal(slots.at(-1).end,1430);
+assert.equal(slots.filter(s=>s.state==='free').length,18);
+assert.equal(machineSlots(data,{...dryer,id:6},today).length,18);
+assert.equal(machineSlots({...data,occupied:[]},dryer,today).length,18);
+assert.ok(machineSlots(data,dryer,tomorrow).every(s=>s.state==='locked'));
+slots=machineSlots({...data,nowMinutes:1400},dryer,today);assert.equal(slots.at(-1).state,'past');assert.equal(slots.at(-1).occupant,imported);
+console.log('Imported late dryer slot remains visible and inspectable; no extra free hours or slots on other machines.');

@@ -11,7 +11,14 @@
     "build": "node scripts/run-framework.mjs build",
     "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "dev:local": "node scripts/start-local.mjs",
+    "dev:ui": "node node_modules/vite/bin/vite.js --config vite.ui.config.ts --configLoader native",
+    "build:ui": "node node_modules/vite/bin/vite.js build --config vite.ui.config.ts --configLoader native",
+    "test:api": "node tests/api-smoke.mjs",
+    "test": "node scripts/test-local.mjs",
+    "test:ui": "node scripts/test-local.mjs --ui",
+    "db:migrate:local": "node scripts/migrate-database.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

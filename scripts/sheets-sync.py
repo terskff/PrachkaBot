@@ -32,9 +32,15 @@ def read_snapshot(path):
         settings = db.execute('SELECT json,revision FROM settings WHERE id=1').fetchone()
         if settings is None:
             raise ValueError('Missing settings')
+        columns = {r['name'] for r in db.execute('PRAGMA table_info(bookings)')}
+        multi = 'machine_id' in columns and 'status' in columns
         rows = [dict(r) for r in db.execute(
-            'SELECT id,date,start,end,surname,dorm,room FROM bookings ORDER BY date,start,id')]
-        return {'config': json.loads(settings['json']), 'revision': settings['revision'], 'bookings': rows}
+            'SELECT id,date,start,end,surname,dorm,room' + (',machine_id' if multi else '') +
+            ' FROM bookings' + (" WHERE status='active'" if multi else '') + ' ORDER BY date,start,id')]
+        snapshot = {'config': json.loads(settings['json']), 'revision': settings['revision'], 'bookings': rows}
+        if multi:
+            snapshot['machines'] = [dict(r) for r in db.execute('SELECT id,kind,status,revision FROM machines ORDER BY id')]
+        return snapshot
     finally:
         db.close()
 
@@ -44,6 +50,18 @@ def clock(minutes):
 
 
 def render_rows(snapshot, day, now):
+    if 'machines' in snapshot:
+        records = [HEADERS.copy()]
+        for machine in snapshot['machines']:
+            source = {'config': snapshot['config'], 'bookings': [b for b in snapshot['bookings'] if b['machine_id'] == machine['id']]}
+            rows = render_rows(source, day, now)[1:]
+            label = ('Машинка' if machine['kind'] == 'washer' else 'Сушка') + f" №{machine['id']}"
+            for row in rows:
+                row[1] = label + ' · ' + row[1]
+                if machine['status'] == 'broken' and row[2] in ('Свободно', 'Время прошло', 'Запись закрыта'):
+                    row[2] = 'СЛОМАНА'
+            records.extend(rows)
+        return records
     today = now.astimezone(MOSCOW).date()
     if day['date'] != today.isoformat():
         raise ValueError('Schedule date mismatch')

@@ -1,0 +1,19 @@
+[Unit]
+Description=Laundry machine notifications sender
+After=network-online.target laundry.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=laundry
+Group=laundry
+WorkingDirectory=/opt/laundry
+EnvironmentFile=/etc/laundry.env
+ExecStart=/usr/bin/python3 /opt/laundry/scripts/notifications-sender.py
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

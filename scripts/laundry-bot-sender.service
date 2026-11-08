@@ -1,0 +1,20 @@
+[Unit]
+Description=SPbPU laundry durable Telegram sender
+After=network-online.target laundry.service
+Wants=network-online.target laundry.service
+
+[Service]
+Type=simple
+User=laundry
+Group=laundry
+WorkingDirectory=/opt/laundry
+EnvironmentFile=/etc/laundry.env
+ExecStart=/usr/bin/python3 -u /opt/laundry/scripts/telegram-poller.py send
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=50
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

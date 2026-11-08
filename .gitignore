@@ -56,3 +56,4 @@ prachkabot-*.json
 __pycache__/
 *.py[cod]
 /tests/.sheets-test-*/
+/tests/.bot-test-*/
