@@ -370,3 +370,7 @@ textarea { resize: vertical; }
 .admin-tab-panel > .form-card { margin-bottom: 24px; }
 .admin-tab-panel > .admin-section:first-child { margin-top: 0; }
 .admin-visibility-note { margin-top: 16px; padding: 12px 16px; border-radius: 10px; background: #eaf0ff; color: #33476d; font-size: 13px; line-height: 1.6; }
+.form-card > .manual-dryer-toggle { flex-direction: row; align-items: center; gap: 10px; font-size: 14px; }
+.form-card > .manual-dryer-toggle input { width: 18px; height: 18px; accent-color: #2452e9; }
+.manual-dryer-fields { display: flex; flex-direction: column; gap: 18px; padding: 18px; border-radius: 12px; background: #f3f6fd; }
+.manual-dryer-fields label { display: flex; flex-direction: column; gap: 8px; font-size: 12px; font-weight: 650; }

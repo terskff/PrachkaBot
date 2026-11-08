@@ -53,7 +53,7 @@ try{
  assert.equal((await book(990040,5,5)).status,409);
  const unchanged=await status(5,'broken',2);assert.equal(unchanged.data.unchanged,true);
  const notifications=(await db.prepare("SELECT * FROM notification_outbox WHERE event_key=?").bind('break:'+broken.data.eventId).all()).results;
- check('broadcast covers all registered residents; affected user gets cancellation details',()=>{assert.ok(notifications.length>=8);assert.match(notifications.find(n=>n.user_id==='990030').text,/Ваши записи/);});
+ check('broadcast covers all registered residents; affected user gets cancellation details',()=>{assert.ok(notifications.length>=8);assert.match(notifications.find(n=>n.user_id==='990030').text,/недельное ограничение сброшено/);});
  assert.equal((await status(5,'working',1)).status,409);
  assert.equal((await status(5,'working',2)).status,200);
  check('repair does not restore frozen bookings automatically',()=>{});assert.ok((await call(990030)).data.mine.every(b=>b.status==='frozen'));

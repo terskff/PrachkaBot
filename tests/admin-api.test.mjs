@@ -45,3 +45,61 @@ test('Thursday hours remain fixed; pausing preserves records and future breakdow
   assert.equal((await f.call(owner,{action:'restore',groupId:reservation.data.id,eventId:broken.data.eventId})).status,200);
  }finally{f.db.close();}
 });
+
+test('manual wash and dryer share a group and cancel together',async()=>{
+ const f=fixture();try{
+  const data=(await f.call(owner)).data;
+  const result=await f.call(delegate,{action:'adminBook',date:'2026-10-14',machineId:3,start:480,dryer:{machineId:4,start:530},revision:data.revision,...details});assert.equal(result.status,200);
+  const rows=f.db.prepare('SELECT * FROM bookings WHERE group_id=? ORDER BY start').all(result.data.id);
+  assert.equal(rows.length,2);assert.deepEqual(rows.map(b=>b.machine_id),[3,4]);
+  assert.ok(rows.every(b=>b.user_id==='manual:'+result.data.id&&b.booked_by===delegate&&b.surname===details.surname));
+  assert.equal(rows[1].start,rows[0].end);
+  assert.equal((await f.call(owner,{action:'cancel',id:result.data.id})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM bookings WHERE group_id=? AND status='cancelled'").get(result.data.id).n,2);
+ }finally{f.db.close();}
+});
+
+test('invalid, occupied or broken manual dryer never leaves a partial wash',async()=>{
+ const f=fixture();try{
+  const data=(await f.call(owner)).data;
+  const body={action:'adminBook',date:'2026-10-14',machineId:3,start:480,revision:data.revision,...details};
+  for(const dryer of [42,[],{}, {machineId:3,start:530},{machineId:4,start:480},{machineId:4,start:531}]){
+   assert.equal((await f.call(owner,{...body,dryer})).status,400);
+   assert.equal(f.db.prepare('SELECT count(*) n FROM bookings').get().n,0);
+  }
+  assert.equal((await f.call(owner,{...body,machineId:2,dryer:{machineId:4,start:530}})).status,200);
+  assert.equal((await f.call(delegate,{...body,dryer:{machineId:4,start:530}})).status,409);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM bookings WHERE machine_id=3').get().n,0);
+  assert.equal((await f.call(owner,{action:'machineStatus',machineId:6,status:'broken',revision:1})).status,200);
+  assert.equal((await f.call(owner,{...body,dryer:{machineId:6,start:530}})).status,409);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM bookings WHERE machine_id=3').get().n,0);
+ }finally{f.db.close();}
+});
+
+test('both manual entries are hidden before opening and appear at exactly 08:00',async()=>{
+ const f=fixture('2026-11-08T04:59:59Z');try{
+  const data=(await f.call(owner)).data;
+  assert.equal((await f.call(owner,{action:'adminBook',date:data.tomorrow,machineId:3,start:480,dryer:{machineId:4,start:530},revision:data.revision,...details})).status,200);
+  assert.equal((await f.call(owner)).data.occupied.length,2);
+  assert.equal((await f.call(resident)).data.occupied.length,0);
+  f.clock('2026-11-08T05:00:00Z');assert.equal((await f.call(resident)).data.occupied.length,2);
+ }finally{f.db.close();}
+});
+
+test('status notices are identical for all recipients, with no reason or extra admin message',async()=>{
+ const f=fixture('2026-11-08T14:00:00Z');try{
+  for(const id of [owner,delegate,resident,'another'])await f.call(id);
+  const notice=async(status,revision)=>{
+   const changed=await f.call(owner,{action:'machineStatus',machineId:1,status,revision,reason:'Сломалась'});assert.equal(changed.status,200);
+   const event=changed.data.eventId;
+   const rows=f.db.prepare('SELECT user_id,text FROM notification_outbox WHERE event_key=?').all((status==='broken'?'break:':'repair:')+event);
+   assert.deepEqual(rows.map(r=>r.user_id).sort(),[owner,delegate,resident,'another'].sort());
+   assert.equal(new Set(rows.map(r=>r.text)).size,1);
+   assert.doesNotMatch(rows[0].text,/Причина|Сломалась|Ваши записи затронуты|Администратор:/);
+   assert.equal(f.db.prepare('SELECT count(*) n FROM notification_outbox WHERE event_key=?').get('status:'+event).n,0);
+   return rows[0].text;
+  };
+  assert.match(await notice('broken',1),/Машинка №1 отключена\. Предстоящие записи на неё заморожены/);
+  assert.match(await notice('working',2),/Машинка №1 снова работает/);
+ }finally{f.db.close();}
+});

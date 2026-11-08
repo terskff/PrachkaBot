@@ -17,6 +17,15 @@ try{
  const publicData=await (await call('/api/app')).json();assert.equal(publicData.occupied.length,2);assert.equal(publicData.occupied[0].surname,'Тестов');assert.equal(publicData.occupied[0].room,undefined);
  assert.equal((await call('/api/app',{id:990010,body:{action:'cancel',id:group}})).status,200);
  assert.equal((await db.prepare("SELECT count(*) n FROM bookings WHERE status='cancelled'").first()).n,2);
+ const future=new Date(data.today+'T12:00:00Z');future.setUTCDate(future.getUTCDate()+3);const manualDate=future.toISOString().slice(0,10);
+ const manualDay=await (await call('/api/app?date='+manualDate,{id:990001})).json(),manualSlots=manualDay.adminDay.slots;
+ const manualBody={action:'adminBook',date:manualDate,machineId:3,start:manualSlots[0].start,dryer:{machineId:4,start:manualSlots[1].start},revision:data.revision,surname:'Ручной',dorm:'14а',room:'308'};
+ const manual=await call('/api/app',{id:990001,body:manualBody});assert.equal(manual.status,200);const manualId=(await manual.json()).id;
+ assert.equal((await db.prepare('SELECT count(*) n FROM bookings WHERE group_id=?').bind(manualId).first()).n,2);
+ assert.equal((await call('/api/app',{id:990001,body:{...manualBody,machineId:5}})).status,409);
+ assert.equal((await db.prepare('SELECT count(*) n FROM bookings WHERE machine_id=5 AND date=?').bind(manualDate).first()).n,0);
+ assert.equal((await call('/api/app',{id:990001,body:{action:'cancel',id:manualId}})).status,200);
+ assert.equal((await db.prepare("SELECT count(*) n FROM bookings WHERE group_id=? AND status='cancelled'").bind(manualId).first()).n,2);
  const auth={'x-telegram-bot-api-secret-token':secret};
  assert.equal((await call('/api/telegram')).status,403);
  assert.equal((await (await call('/api/telegram',{headers:auth})).json()).protocol,'queue-v1');

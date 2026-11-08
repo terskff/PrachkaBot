@@ -25,6 +25,16 @@ export function registerResident(db:D1Database,user:Resident){return db.prepare(
 function queue(db:D1Database,event:string,userId:string,message:string){return db.prepare('INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),event,userId,message,new Date().toISOString());}
 function queueAdmins(db:D1Database,event:string,message:string){return db.prepare("INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) SELECT ?||':'||user_id,?,user_id,?,? FROM administrators WHERE active=1").bind(crypto.randomUUID(),event,message,new Date().toISOString());}
 const machineLabel=(m:Machine)=>`${m.kind==='washer'?'Машинка':'Сушка'} №${m.id}`;
+function machineNotice(machine:Machine,broken:boolean,others:Machine[],today:string,tomorrow:string){
+ if(!broken)return `${machineLabel(machine)} снова работает — запись открыта.\n\nЗамороженные записи автоматически не восстанавливаются. Выберите время и запишитесь заново. Уже оформленные записи на другую технику сохраняются.`;
+ const washer=machine.kind==='washer',remaining=others.filter(m=>m.kind===machine.kind&&m.status==='working'&&m.id!==machine.id);
+ const availability=remaining.length===1?`Запись на работающую ${washer?'машинку':'сушку'} №${remaining[0].id} доступна.`:remaining.length?`Доступна запись на работающие ${washer?'машинки':'сушки'}: ${remaining.map(m=>'№'+m.id).join(', ')}.`:washer?'Сейчас нет работающих машинок. Запись откроется, когда одну из них включат.':'Сейчас нет работающих сушек. На стирку можно записаться без сушки.';
+ const label=(date:string)=>new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'Europe/Moscow'}).format(new Date(date+'T12:00:00Z'));
+ return `${machineLabel(machine)} отключена. Предстоящие записи на неё заморожены.\n\n${availability} Если вы были записаны на №${machine.id} на ${label(today)} или ${label(tomorrow)}, недельное ограничение сброшено — запишитесь заново. Уже оформленные записи на другую работающую технику сохраняются.`;
+}
+function queueMachineNotice(db:D1Database,event:string,message:string){
+ return db.prepare("INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) SELECT ?||':'||user_id,?,user_id,?,? FROM (SELECT user_id FROM residents WHERE subscribed=1 UNION SELECT a.user_id FROM administrators a LEFT JOIN residents r ON r.user_id=a.user_id WHERE a.active=1 AND (r.user_id IS NULL OR r.subscribed=1))").bind(crypto.randomUUID(),event,message,new Date().toISOString());
+}
 const contact=(u:Resident)=>`${u.name}\n${u.username?'@'+u.username:'Username не установлен — профиль: tg://user?id='+u.id}\nTelegram ID: ${u.id}`;
 const saveProfile=(db:D1Database,u:Resident,p:ReturnType<typeof details>)=>db.prepare('UPDATE residents SET surname=?,dorm=?,room=? WHERE user_id=?').bind(p.surname,p.dorm,p.room,u.id);
 export async function laundryGET(req:Request,db:D1Database,runtime:Runtime){
@@ -106,7 +116,19 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
    if(!slot)fail('Это время недоступно.');
    if(body.revision!==c.revision)fail('Расписание изменилось. Обновите выбранный день.',409);
    const id=crypto.randomUUID();
-   await db.prepare("INSERT INTO bookings(id,group_id,machine_id,date,start,end,user_id,name,username,surname,dorm,room,created_at,updated_at,config_revision,booked_by) VALUES(?,?,?,?,?,?,?,?,'',?,?,?,?,?,?,?)").bind(id,id,machineId,date,slot.start,slot.end,'manual:'+id,p.surname,p.surname,p.dorm,p.room,now,now,c.revision,user.id).run();
+   const insert=(machineId:number,start:number,end:number,bookingId:string)=>db.prepare("INSERT INTO bookings(id,group_id,machine_id,date,start,end,user_id,name,username,surname,dorm,room,created_at,updated_at,config_revision,booked_by) VALUES(?,?,?,?,?,?,?,?,'',?,?,?,?,?,?,?)").bind(bookingId,id,machineId,date,start,end,'manual:'+id,p.surname,p.surname,p.dorm,p.room,now,now,c.revision,user.id);
+   const statements=[insert(machineId,slot.start,slot.end,id)];
+   if(body.dryer!==undefined&&body.dryer!==null){
+    if(typeof body.dryer!=='object'||Array.isArray(body.dryer))fail('Выберите сушку.');
+    const dryer=body.dryer as {machineId?:number;start?:number};
+    const dryerMachine=await db.prepare("SELECT * FROM machines WHERE id=? AND kind='dryer'").bind(Number(dryer.machineId)||0).first<Machine>();
+    if(!dryerMachine)fail('Выберите сушку.');
+    if(dryerMachine.status!=='working')fail('Сушка отключена. Выберите работающую сушку.',409);
+    const drying=schedule(date,c.config).slots.find(s=>s.start===dryer.start);
+    if(!drying||drying.start<slot.end)fail('Сушка должна начинаться после окончания стирки.');
+    statements.push(insert(dryerMachine.id,drying.start,drying.end,crypto.randomUUID()));
+   }
+   await db.batch(statements);
    return response({ok:true,id});
   }
   if(body.action==='adminContacts'){
@@ -128,17 +150,17 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
    if(body.status!=='working'&&body.status!=='broken')fail('Неизвестный статус.');
    if(body.status===machine.status)return response({ok:true,unchanged:true});
    if(body.revision!==machine.revision)fail('Статус уже изменился. Обновите страницу.',409);
-   const reason=text(body.reason,500);if(reason.length<3||reason.length>500)fail('Укажите причину изменения (3–500 символов).');
    const id=crypto.randomUUID(),broken=body.status==='broken';
+   const reason=text(body.reason,500)||(broken?'Отключено администратором.':'Включено администратором.');if(reason.length>500)fail('Комментарий должен быть не длиннее 500 символов.');
    const statements=[db.prepare('INSERT INTO machine_events(id,machine_id,previous_status,status,expected_revision,actor_id,reason,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(id,machine.id,machine.status,body.status,machine.revision,user.id,reason,now),db.prepare('UPDATE machines SET status=?,revision=revision+1 WHERE id=? AND revision=?').bind(body.status,machine.id,machine.revision)];
    if(broken){
     // Reset the affected residents' existing quota, including earlier washes this
     // week. A replacement booked after this event counts towards the limit again.
     statements.push(db.prepare("UPDATE bookings SET quota_exempt=1 WHERE machine_id IN(SELECT id FROM machines WHERE kind='washer') AND date>=? AND date<? AND created_at<=? AND user_id IN(SELECT user_id FROM bookings WHERE machine_id=? AND status IN ('active','frozen') AND date BETWEEN ? AND ?)").bind(bookingWeek(d.today).start,bookingWeek(d.tomorrow).end,now,machine.id,d.today,d.tomorrow));
     statements.push(db.prepare("UPDATE bookings SET status='frozen',event_id=?,updated_at=? WHERE status='active' AND date>=? AND (machine_id=? OR (?='washer' AND group_id IN(SELECT group_id FROM bookings WHERE machine_id=? AND status='active' AND date>=?)))").bind(id,now,d.today,machine.id,machine.kind,machine.id,d.today));
-    statements.push(db.prepare("INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) SELECT ?||':'||r.user_id,?,r.user_id,?||CASE WHEN EXISTS(SELECT 1 FROM bookings b WHERE b.event_id=? AND b.user_id=r.user_id AND b.status='frozen' AND b.date BETWEEN ? AND ?) THEN ? ELSE '' END,? FROM residents r WHERE r.subscribed=1").bind(crypto.randomUUID(),'break:'+id,`${machineLabel(machine)} отключена. Предстоящие записи на неё заморожены. Если вы были записаны на неё сегодня или завтра, недельное ограничение сброшено — запишитесь заново на работающую машинку.\nПричина: ${reason}`,id,d.today,d.tomorrow,'\n\nВаши записи затронуты. Вы можете записаться заново, даже если время вашей сегодняшней записи уже прошло.',now));
-   }else statements.push(db.prepare("INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) SELECT ?||':'||user_id,?,user_id,?,? FROM residents WHERE subscribed=1").bind(crypto.randomUUID(),'repair:'+id,`${machineLabel(machine)} снова работает — запись открыта. Замороженные записи автоматически не восстанавливаются. Выберите время и запишитесь заново.`,now));
-   statements.push(queueAdmins(db,'status:'+id,`${machineLabel(machine)}: ${broken?'СЛОМАНА':'Работает'}\nАдминистратор: ${contact({...user,name:admin.display_name||user.name})}\nПричина: ${reason}\n${broken?'Предстоящие записи заморожены. Недельный лимит для записанных на сегодня/завтра сброшен. Рассылка поставлена в очередь.':'Замороженные записи остаются в истории; восстановление выполняется отдельно. Рассылка поставлена в очередь.'}`));
+   }
+   const others=(await db.prepare("SELECT * FROM machines WHERE status='working' ORDER BY id").all<Machine>()).results;
+   statements.push(queueMachineNotice(db,(broken?'break:':'repair:')+id,machineNotice(machine,broken,others,d.today,d.tomorrow)));
    await db.batch(statements);return response({ok:true,eventId:id});
   }
   if(body.action==='restore'){

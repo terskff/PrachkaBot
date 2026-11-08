@@ -36,7 +36,7 @@ test('morning bookings and dependent dryers freeze; unrelated residents retain t
   assert.equal((await book(f,'other',data.today,2,start)).status,409);
   const broadcast=f.db.prepare("SELECT user_id,text FROM notification_outbox WHERE event_key LIKE 'break:%'").all();
   assert.equal(broadcast.length,new Set(broadcast.map(r=>r.user_id)).size);
-  assert.match(broadcast.find(r=>r.user_id===resident).text,/Ваши записи затронуты/);
+  assert.match(broadcast.find(r=>r.user_id===resident).text,/недельное ограничение сброшено/);
   assert.equal((await toggle(f,1,'working',2)).status,200);
   assert.ok(f.db.prepare("SELECT count(*) n FROM notification_outbox WHERE event_key LIKE 'repair:%'").get().n>=2);
  }finally{f.db.close();}
