@@ -125,7 +125,7 @@ export default function LaundryPreview({local=false}:{local?:boolean}) {
     <main className="preview-main">
       {error&&<div className="feedback error" role="alert">{error}<button onClick={()=>void load()}>Повторить загрузку</button></div>}
       {notice&&<div className="feedback success" role="status">{notice}</div>}
-      {data?.banned&&<div className="feedback error" role="status">Запись и обращения для вас заблокированы администратором. Свои действующие записи можно отменить.<button onClick={()=>goToTab('complaint')}>Контакты администраторов</button></div>}
+      {data?.banned&&<div className="feedback error" role="status">Запись и обращения для вас заблокированы администратором. Ваши записи на сегодня и будущие даты отменены.<button onClick={()=>goToTab('complaint')}>Контакты администраторов</button></div>}
       {!data&&!error&&<div className="loading-local">Загружаем расписание…</div>}
       {data&&tab === "schedule" && <>
         <div className="page-heading"><h1>Запись на стирку</h1><span className="heading-icon" aria-hidden="true"><WashingMachine size={24} /></span></div>
@@ -175,7 +175,7 @@ export default function LaundryPreview({local=false}:{local?:boolean}) {
       </>}
 
       {data&&tab === "complaint"&&<ComplaintPage data={data} profile={profile} setProfile={setProfile} busy={busy} mutate={mutate}/>}
-      {data&&tab === "admin"&&<AdminPage data={data} busy={busy} mutate={mutate} readDay={readDay} readUsers={readUsers}/>}
+      {data&&tab === "admin"&&<AdminPage data={data} busy={busy} mutate={mutate} readDay={readDay} readUsers={readUsers} mutationError={error}/>}
     {occupant&&occupiedMachine&&<OccupiedBookingDialog booking={{...occupant,machineLabel:(occupiedMachine.kind==='washer'?'Машинка':'Сушка')+' №'+occupiedMachine.id}} onClose={()=>setOccupiedSelection(null)}/>}
     </main>
 

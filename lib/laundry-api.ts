@@ -57,7 +57,7 @@ export async function laundryGET(req:Request,db:D1Database,runtime:Runtime){
    if(query.length>120||!['all','banned'].includes(filter)||!/^\d{1,6}$/.test(pageText)||Number(pageText)<1)return response({error:'Некорректные параметры поиска.'},400);
    const all=(await db.prepare("SELECT r.user_id,r.name,r.username,r.surname,r.dorm,r.room,COALESCE(b.active,0) banned,COALESCE(b.reason,'') ban_reason,COALESCE(b.updated_at,'') ban_updated_at,COALESCE(b.actor_id,'') ban_actor,COALESCE(b.revision,0) ban_revision,EXISTS(SELECT 1 FROM administrators a WHERE a.user_id=r.user_id AND a.active=1) administrator FROM residents r LEFT JOIN resident_bans b ON b.user_id=r.user_id ORDER BY r.updated_at DESC,r.user_id").all<ManagedResident>()).results;
    const tokens=query.toLocaleLowerCase('ru-RU').replace(/^@/,'').split(/\s+/).filter(Boolean);
-   const matching=all.filter(r=>(filter!=='banned'||r.banned===1)&&tokens.every(token=>`${r.user_id} ${r.name} ${r.username} ${r.surname} ${r.dorm} ${r.room}`.toLocaleLowerCase('ru-RU').includes(token)));
+   const matching=all.filter(r=>/^[1-9]\d{0,18}$/.test(String(r.user_id))&&(filter!=='banned'||r.banned===1)&&tokens.every(token=>`${r.user_id} ${r.name} ${r.username} ${r.surname} ${r.dorm} ${r.room}`.toLocaleLowerCase('ru-RU').includes(token)));
    const pageSize=25,page=Math.min(Number(pageText),Math.max(1,Math.ceil(matching.length/pageSize)));
    residentPage={items:matching.slice((page-1)*pageSize,page*pageSize),total:matching.length,page,pageSize};
   }
@@ -119,17 +119,25 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
   }
   if(!admin)fail('Только для администратора.',403);
   if(body.action==='residentBan'){
-   const id=text(body.userId,20),reason=text(body.reason,500);
-   if(!/^[1-9]\d{0,18}$/.test(id)||typeof body.banned!=='boolean'||reason.length>500||/[\x00-\x1f\x7f]/.test(reason))fail('Проверьте пользователя и комментарий (до 500 символов).');
+   const id=text(body.userId,20);
+   if(id.startsWith('import:')||id.startsWith('manual:'))fail('У этого профиля нет Telegram ID. Обновите список и выберите Telegram-аккаунт пользователя.');
+   if(!/^[1-9]\d{0,18}$/.test(id))fail('Некорректный Telegram ID. Обновите список пользователей.');
+   if(typeof body.banned!=='boolean')fail('Неизвестное действие блокировки.');
+   if(body.reason!==undefined&&body.reason!==null&&typeof body.reason!=='string')fail('Комментарий должен быть текстом.');
+   const reason=String(body.reason??'').replace(/\r\n?/g,'\n').trim();
+   if(reason.length>500)fail('Комментарий должен быть не длиннее 500 символов.');
+   if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(reason))fail('Уберите недопустимые управляющие символы из комментария.');
    if(id===user.id||body.banned&&await isAdmin(db,id))fail('Нельзя заблокировать себя или активного администратора.',403);
    if(!await db.prepare('SELECT 1 FROM residents WHERE user_id=?').bind(id).first())fail('Пользователь не найден.',404);
    const current=await db.prepare('SELECT active,revision FROM resident_bans WHERE user_id=?').bind(id).first<{active:number;revision:number}>();
-   if(!!current?.active===body.banned)return response({ok:true,unchanged:true});
+   const cancelBookings=()=>db.prepare("UPDATE bookings SET status='cancelled',updated_at=? WHERE user_id=? AND date>=? AND status IN ('active','frozen') AND EXISTS(SELECT 1 FROM resident_bans WHERE user_id=? AND active=1) AND EXISTS(SELECT 1 FROM administrators WHERE user_id=? AND active=1)").bind(now,id,d.today,id,user.id);
+   if(!!current?.active===body.banned){if(body.banned)await cancelBookings().run();return response({ok:true,unchanged:true});}
    if(body.revision!==(current?.revision||0))fail('Блокировка уже изменилась. Обновите список.',409);
    const eventId=crypto.randomUUID();
    await db.batch([
     db.prepare('INSERT INTO resident_ban_events(id,user_id,active,expected_revision,reason,actor_id,created_at) VALUES(?,?,?,?,?,?,?)').bind(eventId,id,body.banned?1:0,current?.revision||0,reason,user.id,now),
     db.prepare('INSERT INTO resident_bans(user_id,active,reason,actor_id,updated_at,revision) VALUES(?,?,?,?,?,1) ON CONFLICT(user_id) DO UPDATE SET active=excluded.active,reason=excluded.reason,actor_id=excluded.actor_id,updated_at=excluded.updated_at,revision=resident_bans.revision+1').bind(id,body.banned?1:0,reason,user.id,now),
+    ...(body.banned?[cancelBookings()]:[]),
     ...(body.banned?[queue(db,'resident-ban:'+eventId,id,'Ваш профиль заблокирован.\n\nЕсли вы считаете, что это произошло по ошибке, напишите техническому администратору или пожалуйтесь председу вашего общежития.')]:[]),
    ]);
    return response({ok:true});
