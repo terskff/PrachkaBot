@@ -374,3 +374,6 @@ textarea { resize: vertical; }
 .form-card > .manual-dryer-toggle input { width: 18px; height: 18px; accent-color: #2452e9; }
 .manual-dryer-fields { display: flex; flex-direction: column; gap: 18px; padding: 18px; border-radius: 12px; background: #f3f6fd; }
 .manual-dryer-fields label { display: flex; flex-direction: column; gap: 8px; font-size: 12px; font-weight: 650; }
+
+.admin-user-card a { color: #174ee4; font-weight: 650; }
+.admin-user-card > button:disabled { color: #8996ad; cursor: default; }

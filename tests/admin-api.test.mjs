@@ -99,7 +99,7 @@ test('status notices are identical for all recipients, with no reason or extra a
    assert.equal(f.db.prepare('SELECT count(*) n FROM notification_outbox WHERE event_key=?').get('status:'+event).n,0);
    return rows[0].text;
   };
-  assert.match(await notice('broken',1),/Машинка №1 отключена\. Предстоящие записи на неё заморожены/);
-  assert.match(await notice('working',2),/Машинка №1 снова работает/);
+  assert.equal(await notice('broken',1),'🔴 Машинка №1 сломалась.\n\nЕсли вы были записаны на №1 на 8 или 9 ноября, недельное ограничение сброшено - запишитесь заново.');
+  assert.equal(await notice('working',2),'🟢 Машинка №1 снова работает - запись открыта.');
  }finally{f.db.close();}
 });

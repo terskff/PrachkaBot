@@ -1,6 +1,6 @@
 import {defaults,dates,moscowMinutes,schedule,bookingOpen,bookingWeek,validDate,clock,type Config} from './schedule';
 import {verifyTelegram} from './telegram';
-import type {Booking,Machine,Resident} from './laundry-types';
+import type {Booking,Machine,Resident,ManagedResident} from './laundry-types';
 type Runtime={TELEGRAM_BOT_TOKEN?:string;NOTIFICATIONS_MODE?:string};
 const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 class InputError extends Error {constructor(message:string,readonly status=400){super(message);}}
@@ -25,12 +25,11 @@ export function registerResident(db:D1Database,user:Resident){return db.prepare(
 function queue(db:D1Database,event:string,userId:string,message:string){return db.prepare('INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),event,userId,message,new Date().toISOString());}
 function queueAdmins(db:D1Database,event:string,message:string){return db.prepare("INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) SELECT ?||':'||user_id,?,user_id,?,? FROM administrators WHERE active=1").bind(crypto.randomUUID(),event,message,new Date().toISOString());}
 const machineLabel=(m:Machine)=>`${m.kind==='washer'?'Машинка':'Сушка'} №${m.id}`;
-function machineNotice(machine:Machine,broken:boolean,others:Machine[],today:string,tomorrow:string){
- if(!broken)return `${machineLabel(machine)} снова работает — запись открыта.\n\nЗамороженные записи автоматически не восстанавливаются. Выберите время и запишитесь заново. Уже оформленные записи на другую технику сохраняются.`;
- const washer=machine.kind==='washer',remaining=others.filter(m=>m.kind===machine.kind&&m.status==='working'&&m.id!==machine.id);
- const availability=remaining.length===1?`Запись на работающую ${washer?'машинку':'сушку'} №${remaining[0].id} доступна.`:remaining.length?`Доступна запись на работающие ${washer?'машинки':'сушки'}: ${remaining.map(m=>'№'+m.id).join(', ')}.`:washer?'Сейчас нет работающих машинок. Запись откроется, когда одну из них включат.':'Сейчас нет работающих сушек. На стирку можно записаться без сушки.';
+function machineNotice(machine:Machine,broken:boolean,today:string,tomorrow:string){
+ if(!broken)return `🟢 ${machineLabel(machine)} снова работает - запись открыта.`;
  const label=(date:string)=>new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'Europe/Moscow'}).format(new Date(date+'T12:00:00Z'));
- return `${machineLabel(machine)} отключена. Предстоящие записи на неё заморожены.\n\n${availability} Если вы были записаны на №${machine.id} на ${label(today)} или ${label(tomorrow)}, недельное ограничение сброшено — запишитесь заново. Уже оформленные записи на другую работающую технику сохраняются.`;
+ const range=today.slice(0,7)===tomorrow.slice(0,7)?`${Number(today.slice(8))} или ${label(tomorrow)}`:`${label(today)} или ${label(tomorrow)}`;
+ return `🔴 ${machineLabel(machine)} сломалась.\n\nЕсли вы были записаны на №${machine.id} на ${range}, недельное ограничение сброшено - запишитесь заново.`;
 }
 function queueMachineNotice(db:D1Database,event:string,message:string){
  return db.prepare("INSERT OR IGNORE INTO notification_outbox(id,event_key,user_id,text,created_at) SELECT ?||':'||user_id,?,user_id,?,? FROM (SELECT user_id FROM residents WHERE subscribed=1 UNION SELECT a.user_id FROM administrators a LEFT JOIN residents r ON r.user_id=a.user_id WHERE a.active=1 AND (r.user_id IS NULL OR r.subscribed=1))").bind(crypto.randomUUID(),event,message,new Date().toISOString());
@@ -42,8 +41,8 @@ export async function laundryGET(req:Request,db:D1Database,runtime:Runtime){
   const c=await settings(db),d=dates();let user:Resident|null=null;
   if(req.headers.get('x-telegram-init-data')){try{user=await verifyTelegram(req.headers.get('x-telegram-init-data')!,runtime.TELEGRAM_BOT_TOKEN||'');}catch(e){return response({error:(e as Error).message},401);}await registerResident(db,user).run();}
   const admin=user?await isAdmin(db,user.id):null;
-  const requestedDate=new URL(req.url).searchParams.get('date');
-  if(requestedDate!==null&&!admin)return response({error:'Только для администратора.'},403);
+  const params=new URL(req.url).searchParams,requestedDate=params.get('date'),usersRequested=params.has('users');
+  if((requestedDate!==null||usersRequested)&&!admin)return response({error:'Только для администратора.'},403);
   if(requestedDate!==null&&(!validDate(requestedDate)||requestedDate<d.today))return response({error:'Выберите сегодняшнюю или будущую дату.'},400);
   const adminDay=requestedDate?{date:requestedDate,...schedule(requestedDate,c.config),bookings:(await db.prepare("SELECT * FROM bookings WHERE date=? AND status='active' ORDER BY start,machine_id").bind(requestedDate).all<Booking>()).results}:undefined;
   const machines=(await db.prepare("SELECT * FROM machines ORDER BY CASE kind WHEN 'washer' THEN 0 ELSE 1 END,id").all<Machine>()).results;
@@ -51,8 +50,19 @@ export async function laundryGET(req:Request,db:D1Database,runtime:Runtime){
   const mine=user?(await db.prepare('SELECT * FROM bookings WHERE user_id=? ORDER BY date DESC,start LIMIT 100').bind(user.id).all<Booking>()).results:[];
   const profile=user?await db.prepare('SELECT surname,dorm,room FROM residents WHERE user_id=?').bind(user.id).first():null;
   const adminContacts=(await db.prepare('SELECT username FROM administrator_contacts ORDER BY position').all<{username:string}>()).results.map(c=>c.username);
+  const banned=user?!!await db.prepare('SELECT 1 FROM resident_bans WHERE user_id=? AND active=1').bind(user.id).first():false;
+  let residentPage;
+  if(usersRequested){
+   const query=(params.get('q')||'').trim(),filter=params.get('filter')||'all',pageText=params.get('page')||'1';
+   if(query.length>120||!['all','banned'].includes(filter)||!/^\d{1,6}$/.test(pageText)||Number(pageText)<1)return response({error:'Некорректные параметры поиска.'},400);
+   const all=(await db.prepare("SELECT r.user_id,r.name,r.username,r.surname,r.dorm,r.room,COALESCE(b.active,0) banned,COALESCE(b.reason,'') ban_reason,COALESCE(b.updated_at,'') ban_updated_at,COALESCE(b.actor_id,'') ban_actor,COALESCE(b.revision,0) ban_revision,EXISTS(SELECT 1 FROM administrators a WHERE a.user_id=r.user_id AND a.active=1) administrator FROM residents r LEFT JOIN resident_bans b ON b.user_id=r.user_id ORDER BY r.updated_at DESC,r.user_id").all<ManagedResident>()).results;
+   const tokens=query.toLocaleLowerCase('ru-RU').replace(/^@/,'').split(/\s+/).filter(Boolean);
+   const matching=all.filter(r=>(filter!=='banned'||r.banned===1)&&tokens.every(token=>`${r.user_id} ${r.name} ${r.username} ${r.surname} ${r.dorm} ${r.room}`.toLocaleLowerCase('ru-RU').includes(token)));
+   const pageSize=25,page=Math.min(Number(pageText),Math.max(1,Math.ceil(matching.length/pageSize)));
+   residentPage={items:matching.slice((page-1)*pageSize,page*pageSize),total:matching.length,page,pageSize};
+  }
   return response({...d,...c,nowMinutes:moscowMinutes(),tomorrowOpen:bookingOpen(d.tomorrow),adminDay,days:[{date:d.today,...schedule(d.today,c.config)},{date:d.tomorrow,...schedule(d.tomorrow,c.config)}],machines,user,profile,admin:!!admin,founder:!!admin?.founder,adminProfile:admin?{displayName:admin.display_name}:null,mine,
-   adminContacts,occupied:rows.filter(b=>admin||!b.booked_by||bookingOpen(b.date)).map(b=>({machine_id:b.machine_id,date:b.date,start:b.start,end:b.end,surname:b.surname})),
+   adminContacts,banned,residentPage,occupied:rows.filter(b=>admin||!b.booked_by||bookingOpen(b.date)).map(b=>({machine_id:b.machine_id,date:b.date,start:b.start,end:b.end,surname:b.surname})),
    ...(admin?{bookings:(await db.prepare('SELECT * FROM bookings WHERE date>=? ORDER BY date,start,machine_id LIMIT 500').bind(d.today).all()).results,
     complaints:(await db.prepare('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100').all()).results,
     events:(await db.prepare("SELECT e.*,(SELECT count(*) FROM bookings b WHERE b.event_id=e.id AND b.status='frozen') frozen_count FROM machine_events e ORDER BY e.created_at DESC LIMIT 100").all()).results,
@@ -68,6 +78,7 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
   let body:Record<string,unknown>={};try{body=JSON.parse(raw);if(!body||typeof body!=='object'||Array.isArray(body))throw new Error();}catch{fail('Некорректный запрос.');}
   await registerResident(db,user).run();const c=await settings(db),d=dates(),now=new Date().toISOString();
   const admin=await isAdmin(db,user.id);
+  if(!admin&&body.action!=='cancel'&&await db.prepare('SELECT 1 FROM resident_bans WHERE user_id=? AND active=1').bind(user.id).first())fail('Запись и обращения для вас заблокированы администратором.',403);
   if(body.action==='book'){
    const p=details(body),date=text(body.date,10),machineId=Number(body.machineId??1);
    if(date!==d.today&&date!==d.tomorrow)fail('Можно записаться только на сегодня или завтра.',409);
@@ -107,6 +118,22 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
    return response({ok:true,id});
   }
   if(!admin)fail('Только для администратора.',403);
+  if(body.action==='residentBan'){
+   const id=text(body.userId,20),reason=text(body.reason,500);
+   if(!/^[1-9]\d{0,18}$/.test(id)||typeof body.banned!=='boolean'||reason.length>500||/[\x00-\x1f\x7f]/.test(reason))fail('Проверьте пользователя и комментарий (до 500 символов).');
+   if(id===user.id||body.banned&&await isAdmin(db,id))fail('Нельзя заблокировать себя или активного администратора.',403);
+   if(!await db.prepare('SELECT 1 FROM residents WHERE user_id=?').bind(id).first())fail('Пользователь не найден.',404);
+   const current=await db.prepare('SELECT active,revision FROM resident_bans WHERE user_id=?').bind(id).first<{active:number;revision:number}>();
+   if(!!current?.active===body.banned)return response({ok:true,unchanged:true});
+   if(body.revision!==(current?.revision||0))fail('Блокировка уже изменилась. Обновите список.',409);
+   const eventId=crypto.randomUUID();
+   await db.batch([
+    db.prepare('INSERT INTO resident_ban_events(id,user_id,active,expected_revision,reason,actor_id,created_at) VALUES(?,?,?,?,?,?,?)').bind(eventId,id,body.banned?1:0,current?.revision||0,reason,user.id,now),
+    db.prepare('INSERT INTO resident_bans(user_id,active,reason,actor_id,updated_at,revision) VALUES(?,?,?,?,?,1) ON CONFLICT(user_id) DO UPDATE SET active=excluded.active,reason=excluded.reason,actor_id=excluded.actor_id,updated_at=excluded.updated_at,revision=resident_bans.revision+1').bind(id,body.banned?1:0,reason,user.id,now),
+    ...(body.banned?[queue(db,'resident-ban:'+eventId,id,'Ваш профиль заблокирован.\n\nЕсли вы считаете, что это произошло по ошибке, напишите техническому администратору или пожалуйтесь председу вашего общежития.')]:[]),
+   ]);
+   return response({ok:true});
+  }
   if(body.action==='adminBook'){
    const date=text(body.date,10),machineId=Number(body.machineId??1),p=details(body);
    if(!validDate(date)||date<d.today)fail('Выберите сегодняшнюю или будущую дату.');
@@ -159,8 +186,7 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
     statements.push(db.prepare("UPDATE bookings SET quota_exempt=1 WHERE machine_id IN(SELECT id FROM machines WHERE kind='washer') AND date>=? AND date<? AND created_at<=? AND user_id IN(SELECT user_id FROM bookings WHERE machine_id=? AND status IN ('active','frozen') AND date BETWEEN ? AND ?)").bind(bookingWeek(d.today).start,bookingWeek(d.tomorrow).end,now,machine.id,d.today,d.tomorrow));
     statements.push(db.prepare("UPDATE bookings SET status='frozen',event_id=?,updated_at=? WHERE status='active' AND date>=? AND (machine_id=? OR (?='washer' AND group_id IN(SELECT group_id FROM bookings WHERE machine_id=? AND status='active' AND date>=?)))").bind(id,now,d.today,machine.id,machine.kind,machine.id,d.today));
    }
-   const others=(await db.prepare("SELECT * FROM machines WHERE status='working' ORDER BY id").all<Machine>()).results;
-   statements.push(queueMachineNotice(db,(broken?'break:':'repair:')+id,machineNotice(machine,broken,others,d.today,d.tomorrow)));
+   statements.push(queueMachineNotice(db,(broken?'break:':'repair:')+id,machineNotice(machine,broken,d.today,d.tomorrow)));
    await db.batch(statements);return response({ok:true,eventId:id});
   }
   if(body.action==='restore'){
@@ -182,6 +208,9 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
   fail('Неизвестное действие.');
  }catch(e){
   if(e instanceof InputError)return response({error:e.message},e.status);
+  if(String(e).includes('resident_banned'))return response({error:'Запись и обращения для пользователя заблокированы. Сначала снимите бан.'},403);
+  if(String(e).includes('protected_admin')||String(e).includes('admin_changed'))return response({error:'Действие недоступно: проверьте права администратора.'},403);
+  if(String(e).includes('ban_revision'))return response({error:'Блокировка уже изменилась. Обновите список.'},409);
   if(String(e).includes('complaint_rate_limit'))return response({error:'Обращение уже отправлено. Подождите минуту перед следующим.'},429);
   const message=String(e),constraints:{[key:string]:string}={machine_broken:'Техника сломана. Выберите другую.',schedule_changed:'Расписание изменилось или запись приостановлена.',slot_started:'Это время уже началось или дата недоступна.',booking_conflict:'Время уже занято. Обновите расписание.',weekly_limit:'Разрешена одна стирка в неделю (понедельник–воскресенье).',dryer_without_wash:'Для сушки нужна действующая стирка, которая закончится до начала сушки.',machine_revision:'Статус уже изменился. Обновите страницу.',UNIQUE:'Время уже занято или запись уже существует.'};
   for(const [code,error] of Object.entries(constraints))if(message.includes(code))return response({error},409);

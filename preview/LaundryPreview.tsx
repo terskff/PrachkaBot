@@ -37,7 +37,7 @@ function StatusBadge({ broken }: { broken: boolean }) {
 }
 
 export default function LaundryPreview({local=false}:{local?:boolean}) {
-  const {data,error,notice,busy,load,mutate,readDay,role,setRole,clearFeedback}=useLaundry(local);
+  const {data,error,notice,busy,load,mutate,readDay,readUsers,role,setRole,clearFeedback}=useLaundry(local);
   const [profile,setProfile]=useState<Profile>({surname:'',dorm:'',room:''});
   const initialized=useRef('');
   const [tab, setTab] = useState<Tab>("schedule");
@@ -125,6 +125,7 @@ export default function LaundryPreview({local=false}:{local?:boolean}) {
     <main className="preview-main">
       {error&&<div className="feedback error" role="alert">{error}<button onClick={()=>void load()}>Повторить загрузку</button></div>}
       {notice&&<div className="feedback success" role="status">{notice}</div>}
+      {data?.banned&&<div className="feedback error" role="status">Запись и обращения для вас заблокированы администратором. Свои действующие записи можно отменить.<button onClick={()=>goToTab('complaint')}>Контакты администраторов</button></div>}
       {!data&&!error&&<div className="loading-local">Загружаем расписание…</div>}
       {data&&tab === "schedule" && <>
         <div className="page-heading"><h1>Запись на стирку</h1><span className="heading-icon" aria-hidden="true"><WashingMachine size={24} /></span></div>
@@ -165,7 +166,7 @@ export default function LaundryPreview({local=false}:{local?:boolean}) {
 
             {wash && stage === "washer" && dryerChoice === "undecided" && <section className="dryer-offer" ref={dryerOffer} aria-labelledby="dryer-offer-title"><span className="dryer-offer-icon"><Wind size={23} /></span><div><span className="offer-eyebrow">ШАГ 2 · ПО ЖЕЛАНИЮ</span><h3 id="dryer-offer-title">Высушим вещи после стирки?</h3><p>{dryingAvailable ? `Подберём сушку на время после ${clock(wash.end)}.` : "После этой стирки свободных сушек уже нет."}</p></div><div className="dryer-offer-actions"><button className="add-dryer" onClick={addDryer}>{dryingAvailable ? "Добавить сушку" : "Посмотреть сушки"}<ArrowRight size={15} /></button><button className="skip-dryer" onClick={skipDryer}>Только стирка</button></div></section>}
 
-            {wash && <section className="booking-summary" aria-label="Ваша запись"><div className="summary-title"><strong>Ваша запись</strong><span>{choiceComplete ? "Всё выбрано" : stage === "dryer" ? "Осталось выбрать сушку" : "Стирка выбрана"}</span></div><div className="summary-item"><span className="summary-item-icon"><WashingMachine size={18} /></span><div><strong>Машинка №{wash.machineId}</strong><span>{dateLabel(wash.date)} · {clock(wash.start)}–{clock(wash.end)}</span></div><CircleCheck size={17} className="summary-check" /></div>{dry && <div className="summary-item"><span className="summary-item-icon dryer"><Wind size={18} /></span><div><strong>Сушка №{dry.machineId}</strong><span>{dateLabel(dry.date)} · {clock(dry.start)}–{clock(dry.end)}</span></div><CircleCheck size={17} className="summary-check" /></div>}{dryerChoice === "skip" && <div className="summary-skip"><span>Без сушки</span><button onClick={addDryer}>Добавить</button></div>}{dryerChoice === "add" && <div className="summary-skip"><span>{dry ? `Перерыв перед сушкой: ${dry.start - wash.end} мин.` : "Выберите свободный слот выше"}</span><button onClick={skipDryer}>Пропустить сушку</button></div>}<ProfileFields profile={profile} setProfile={setProfile}/><button className="confirm-button" disabled={busy||!choiceComplete||!selectedAvailable||!data.user} onClick={async()=>{if(wash&&await mutate({action:"book",machineId:wash.machineId,date:wash.date,start:wash.start,revision:data.revision,...profile,dryer:dry?{machineId:dry.machineId,start:dry.start}:null},"Запись подтверждена.")){setWash(null);resetDryer();}}}><span>{choiceComplete ? "Подтвердить запись" : "Завершите выбор выше"}</span><ArrowRight size={17} /></button><p className="confirmation-note">Стирка и сушка бронируются вместе.</p></section>}
+            {wash && <section className="booking-summary" aria-label="Ваша запись"><div className="summary-title"><strong>Ваша запись</strong><span>{choiceComplete ? "Всё выбрано" : stage === "dryer" ? "Осталось выбрать сушку" : "Стирка выбрана"}</span></div><div className="summary-item"><span className="summary-item-icon"><WashingMachine size={18} /></span><div><strong>Машинка №{wash.machineId}</strong><span>{dateLabel(wash.date)} · {clock(wash.start)}–{clock(wash.end)}</span></div><CircleCheck size={17} className="summary-check" /></div>{dry && <div className="summary-item"><span className="summary-item-icon dryer"><Wind size={18} /></span><div><strong>Сушка №{dry.machineId}</strong><span>{dateLabel(dry.date)} · {clock(dry.start)}–{clock(dry.end)}</span></div><CircleCheck size={17} className="summary-check" /></div>}{dryerChoice === "skip" && <div className="summary-skip"><span>Без сушки</span><button onClick={addDryer}>Добавить</button></div>}{dryerChoice === "add" && <div className="summary-skip"><span>{dry ? `Перерыв перед сушкой: ${dry.start - wash.end} мин.` : "Выберите свободный слот выше"}</span><button onClick={skipDryer}>Пропустить сушку</button></div>}<ProfileFields profile={profile} setProfile={setProfile}/><button className="confirm-button" disabled={busy||!choiceComplete||!selectedAvailable||!data.user||!!data.banned} onClick={async()=>{if(wash&&await mutate({action:"book",machineId:wash.machineId,date:wash.date,start:wash.start,revision:data.revision,...profile,dryer:dry?{machineId:dry.machineId,start:dry.start}:null},"Запись подтверждена.")){setWash(null);resetDryer();}}}><span>{choiceComplete ? "Подтвердить запись" : "Завершите выбор выше"}</span><ArrowRight size={17} /></button><p className="confirmation-note">Стирка и сушка бронируются вместе.</p></section>}
             {!wash && <div className="selection-hint"><span><Clock3 size={18} /></span><p>Нажмите на свободное время.<br /><strong>Затем предложим добавить сушку.</strong></p></div>}
           </section>
         </div>
@@ -174,7 +175,7 @@ export default function LaundryPreview({local=false}:{local?:boolean}) {
       </>}
 
       {data&&tab === "complaint"&&<ComplaintPage data={data} profile={profile} setProfile={setProfile} busy={busy} mutate={mutate}/>}
-      {data&&tab === "admin"&&<AdminPage data={data} busy={busy} mutate={mutate} readDay={readDay}/>}
+      {data&&tab === "admin"&&<AdminPage data={data} busy={busy} mutate={mutate} readDay={readDay} readUsers={readUsers}/>}
     {occupant&&occupiedMachine&&<OccupiedBookingDialog booking={{...occupant,machineLabel:(occupiedMachine.kind==='washer'?'Машинка':'Сушка')+' №'+occupiedMachine.id}} onClose={()=>setOccupiedSelection(null)}/>}
     </main>
 

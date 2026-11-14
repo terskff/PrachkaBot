@@ -7,7 +7,8 @@ export async function migrateFile(file){
   const tables=()=>new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r=>r.name));
   let known=tables();
   const current=known.has('machines')&&db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='booked_by')&&known.has('administrator_contacts');
-  if(current&&db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='quota_exempt'))return {changed:false};
+  const hasQuota=db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='quota_exempt');
+  if(current&&hasQuota&&known.has('resident_bans')&&known.has('resident_ban_events'))return {changed:false};
   await mkdir('work/database-backups',{recursive:true});backupPath=resolve('work/database-backups',new Date().toISOString().replace(/[:.]/g,'-')+'.sqlite');
   await backup(db,backupPath);
   db.exec('BEGIN IMMEDIATE');
@@ -19,7 +20,9 @@ export async function migrateFile(file){
     if(known.has('machines'))throw Error('Unexpected partial multi-machine schema; inspect before continuing.');
     db.exec(await readFile('drizzle/0003_multi_machine.sql','utf8'));
    }
-   db.exec(await readFile('drizzle/0004_outage_quota.sql','utf8'));db.exec('COMMIT');return {changed:true,backupPath};
+   if(!hasQuota)db.exec(await readFile('drizzle/0004_outage_quota.sql','utf8'));
+   if(tables().has('resident_bans')||tables().has('resident_ban_events'))throw Error('Partial resident ban migration; inspect before continuing.');
+   db.exec(await readFile('drizzle/0005_resident_bans.sql','utf8'));db.exec('COMMIT');return {changed:true,backupPath};
   }catch(error){db.exec('ROLLBACK');throw error;}
  }finally{db.close();}
 }

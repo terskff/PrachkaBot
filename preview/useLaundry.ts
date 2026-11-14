@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {telegram,loadSchedule,notifySuccess} from '../lib/app-loading';
 import {createLoadDiagnostics,sendLoadReport} from '../lib/load-diagnostics';
 import {isLaundryData} from '../lib/laundry-validation';
-import type {LaundryData} from '../lib/laundry-types';
+import type {LaundryData,ResidentQuery} from '../lib/laundry-types';
 export function useLaundry(local:boolean){
  const [data,setData]=useState<LaundryData|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [role,setRole]=useState<'resident'|'admin'>('resident');
@@ -60,5 +60,11 @@ export function useLaundry(local:boolean){
   const r=await fetch('/api/app?date='+encodeURIComponent(date),{headers:{'x-telegram-init-data':auth.current},signal});
   const result=await r.json() as LaundryData&{error?:string};if(!r.ok)throw Error(result.error);if(!isLaundryData(result))throw Error('Некорректный ответ API.');return result;
  },[local]);
- return {data,error,notice,busy,load,mutate,readDay,role,setRole,clearFeedback:()=>{setNotice('');setError('');}};
+ const readUsers=useCallback(async(query:ResidentQuery,signal:AbortSignal)=>{
+  const path='/api/app?'+new URLSearchParams({users:'1',q:query.q,filter:query.filter,page:String(query.page)});
+  if(!local)return loadSchedule<LaundryData>({path,signal,diagnostics:createLoadDiagnostics(),validate:isLaundryData});
+  const r=await fetch(path,{headers:{'x-telegram-init-data':auth.current},signal});
+  const result=await r.json() as LaundryData&{error?:string};if(!r.ok)throw Error(result.error);if(!isLaundryData(result))throw Error('Некорректный ответ API.');return result;
+ },[local]);
+ return {data,error,notice,busy,load,mutate,readDay,readUsers,role,setRole,clearFeedback:()=>{setNotice('');setError('');}};
 }

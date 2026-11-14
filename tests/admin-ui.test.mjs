@@ -45,7 +45,7 @@ try{
  await admin.getByText('Запись отменена.',{exact:true}).waitFor();
  assert.equal((await f.db.prepare("SELECT count(*) n FROM bookings WHERE date=? AND booked_by='990001' AND status='cancelled'").bind(futureDate).first()).n,2);
  assert.equal(await admin.getByRole('button',{name:/Приостановить запись|Возобновить запись/}).count(),0);
- assert.equal(await admin.getByRole('tab').count(),5);
+ assert.equal(await admin.getByRole('tab').count(),6);
  await admin.setViewportSize({width:320,height:900});assert.ok(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await admin.getByRole('tab',{name:'Техника',exact:true}).click();await admin.screenshot({path:'outputs/verification/nov08-admin-mobile.jpg',fullPage:true});
  assert.deepEqual(f.errors,[]);console.log('Browser: real Mini App entry, wash+dry, public surname, contacts, break/repair/restore/cancel, desktop and mobile — passed.');
