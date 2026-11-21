@@ -2,7 +2,7 @@ import {useState} from 'react';
 import AdminReservations,{type ReadDay} from './AdminReservations';
 import AdminUsers,{type ReadUsers} from './AdminUsers';
 import type {Booking,LaundryData,Machine} from '../lib/laundry-types';
-import {clock,dateLabel} from './data';
+import {clock,dateLabel,isCurrentBooking} from './data';
 export type Profile={surname:string;dorm:string;room:string};
 type Mutate=(body:unknown,message?:string)=>Promise<boolean>;
 export function ProfileFields({profile,setProfile}:{profile:Profile;setProfile:(p:Profile)=>void}){
@@ -10,7 +10,7 @@ export function ProfileFields({profile,setProfile}:{profile:Profile;setProfile:(
 }
 export function MyBookings({rows,busy,mutate,today,nowMinutes}:{rows:Booking[];busy:boolean;mutate:Mutate;today:string;nowMinutes:number}){
  const [cancel,setCancel]=useState<string|null>(null);
- const current=rows.filter(b=>b.status==='active'&&(b.date>today||(b.date===today&&b.end>nowMinutes)));
+ const current=rows.filter(b=>isCurrentBooking(b,today,nowMinutes));
  const groups=[...new Set(current.map(b=>b.group_id))];
  if(!current.length)return null;
  return <section className="my-bookings"><h2>Моя запись</h2>{groups.map(group=>{
@@ -64,7 +64,7 @@ export function AdminPage({data,busy,mutate,readDay,readUsers,mutationError=''}:
  <div className="admin-tab-panel" id="admin-panel-notifications" role="tabpanel" aria-labelledby="admin-tab-notifications" hidden={section!=='notifications'}>
  <section className="admin-section"><h2>Очередь уведомлений</h2><p>Здесь видны состояния уведомлений и число попыток отправки.</p>{!data.notifications?.length?<p>Очередь пуста.</p>:data.notifications.map(n=><details className="notification-item" key={n.id}><summary>{n.user_id} · {n.status==='pending'?'Ожидает отправки':n.status} · {n.text.split('\n')[0]}</summary><pre>{n.text}</pre><span>Попыток: {n.attempts}{n.last_error?` · ошибка ${n.last_error}`:''}</span></details>)}</section>
  </div>
- {change&&<div className="dialog-backdrop"><section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="status-dialog-title"><h2 id="status-dialog-title">{change.kind==='washer'?'Машинка':'Сушка'} №{change.id}: {change.status==='working'?'СЛОМАНА':'Работает'}</h2><p>{change.status==='working'?`Будут заморожены ${affected.length} записей, включая будущие. Недельный лимит для записанных на сегодня и завтра будет сброшен, включая утренние записи. ${change.kind==='washer'?'Связанная сушка тоже замораживается.':''} Всем пользователям будет отправлено уведомление.`:'Запись откроется. Все пользователи получат уведомление. Замороженные записи автоматически не восстанавливаются.'}</p><div className="inline-actions"><button disabled={busy} className="primary-button" onClick={async()=>{if(await mutate({action:'machineStatus',machineId:change.id,status:change.status==='working'?'broken':'working',revision:change.revision},'Статус изменён. Уведомления добавлены в очередь.'))setChange(null);}}>Подтвердить изменение</button><button disabled={busy} onClick={()=>setChange(null)}>Отмена</button></div></section></div>}
+ {change&&<div className="dialog-backdrop"><section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="status-dialog-title"><h2 id="status-dialog-title">{change.kind==='washer'?'Машинка':'Сушка'} №{change.id}: {change.status==='working'?'СЛОМАНА':'Работает'}</h2><p>{change.status==='working'?`Будут заморожены ${affected.length} записей, включая будущие. Ожидание до новой бесплатной записи будет снято у записанных на сегодня и завтра. ${change.kind==='washer'?'Связанная сушка тоже замораживается.':''} Всем пользователям будет отправлено уведомление.`:'Запись откроется. Все пользователи получат уведомление. Замороженные записи автоматически не восстанавливаются.'}</p><div className="inline-actions"><button disabled={busy} className="primary-button" onClick={async()=>{if(await mutate({action:'machineStatus',machineId:change.id,status:change.status==='working'?'broken':'working',revision:change.revision},'Статус изменён. Уведомления добавлены в очередь.'))setChange(null);}}>Подтвердить изменение</button><button disabled={busy} onClick={()=>setChange(null)}>Отмена</button></div></section></div>}
  {restore&&<div className="dialog-backdrop"><section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="restore-title"><h2 id="restore-title">Восстановить запись?</h2><p>{restore.name} · {dateLabel(restore.date)} · {clock(restore.start)}. Если время занято, началось или техника сломана, запись останется замороженной.</p><div className="inline-actions"><button disabled={busy} className="primary-button" onClick={async()=>{if(await mutate({action:'restore',eventId:restore.event_id,groupId:restore.group_id},'Запись восстановлена. Уведомление добавлено в очередь.'))setRestore(null);}}>Подтвердить восстановление</button><button onClick={()=>setRestore(null)}>Отмена</button></div></section></div>}
  </section>;
 }

@@ -1,7 +1,10 @@
-import type {Machine as ApiMachine,LaundryData} from '../lib/laundry-types';
+import type {Booking,Machine as ApiMachine,LaundryData} from '../lib/laundry-types';
 export type Service='washer'|'dryer';
 export type Machine=ApiMachine;
 export type Slot={start:number;end:number;state:'free'|'occupied'|'past'|'broken'|'locked';occupant?:LaundryData['occupied'][number]};
+export function isCurrentBooking(booking:Booking,today:string,nowMinutes:number){
+ return booking.status==='active'&&(booking.date>today||(booking.date===today&&booking.end>nowMinutes));
+}
 export function machineSlots(data:LaundryData|null,item:Machine,day:string):Slot[]{
  const regular=data?.days.find(d=>d.date===day)?.slots||[];
  // Keep grandfathered reservations visible without offering extra free hours.

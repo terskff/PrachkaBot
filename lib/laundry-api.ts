@@ -1,4 +1,4 @@
-import {defaults,dates,moscowMinutes,schedule,bookingOpen,bookingWeek,validDate,clock,type Config} from './schedule';
+import {defaults,dates,moscowMinutes,schedule,bookingOpen,validDate,clock,type Config} from './schedule';
 import {verifyTelegram} from './telegram';
 import type {Booking,Machine,Resident,ManagedResident} from './laundry-types';
 type Runtime={TELEGRAM_BOT_TOKEN?:string;NOTIFICATIONS_MODE?:string};
@@ -38,9 +38,11 @@ const contact=(u:Resident)=>`${u.name}\n${u.username?'@'+u.username:'Username н
 const saveProfile=(db:D1Database,u:Resident,p:ReturnType<typeof details>)=>db.prepare('UPDATE residents SET surname=?,dorm=?,room=? WHERE user_id=?').bind(p.surname,p.dorm,p.room,u.id);
 export async function laundryGET(req:Request,db:D1Database,runtime:Runtime){
  try{
-  const c=await settings(db),d=dates();let user:Resident|null=null;
+  const c=await settings(db);let user:Resident|null=null;
   if(req.headers.get('x-telegram-init-data')){try{user=await verifyTelegram(req.headers.get('x-telegram-init-data')!,runtime.TELEGRAM_BOT_TOKEN||'');}catch(e){return response({error:(e as Error).message},401);}await registerResident(db,user).run();}
   const admin=user?await isAdmin(db,user.id):null;
+  const now=new Date(),d=dates(now);
+  const cooldown=user?await db.prepare('SELECT max(available_at) AS available_at FROM booking_cooldowns WHERE user_id=? AND available_at>?').bind(user.id,now.toISOString()).first<{available_at:string|null}>():null;
   const params=new URL(req.url).searchParams,requestedDate=params.get('date'),usersRequested=params.has('users');
   if((requestedDate!==null||usersRequested)&&!admin)return response({error:'Только для администратора.'},403);
   if(requestedDate!==null&&(!validDate(requestedDate)||requestedDate<d.today))return response({error:'Выберите сегодняшнюю или будущую дату.'},400);
@@ -61,7 +63,7 @@ export async function laundryGET(req:Request,db:D1Database,runtime:Runtime){
    const pageSize=25,page=Math.min(Number(pageText),Math.max(1,Math.ceil(matching.length/pageSize)));
    residentPage={items:matching.slice((page-1)*pageSize,page*pageSize),total:matching.length,page,pageSize};
   }
-  return response({...d,...c,nowMinutes:moscowMinutes(),tomorrowOpen:bookingOpen(d.tomorrow),adminDay,days:[{date:d.today,...schedule(d.today,c.config)},{date:d.tomorrow,...schedule(d.tomorrow,c.config)}],machines,user,profile,admin:!!admin,founder:!!admin?.founder,adminProfile:admin?{displayName:admin.display_name}:null,mine,
+  return response({...d,...c,nowMinutes:moscowMinutes(now),tomorrowOpen:bookingOpen(d.tomorrow,now),bookingAvailableAt:cooldown?.available_at??null,serverNow:now.getTime(),adminDay,days:[{date:d.today,...schedule(d.today,c.config)},{date:d.tomorrow,...schedule(d.tomorrow,c.config)}],machines,user,profile,admin:!!admin,founder:!!admin?.founder,adminProfile:admin?{displayName:admin.display_name}:null,mine,
    adminContacts,banned,residentPage,occupied:rows.filter(b=>admin||!b.booked_by||bookingOpen(b.date)).map(b=>({machine_id:b.machine_id,date:b.date,start:b.start,end:b.end,surname:b.surname})),
    ...(admin?{bookings:(await db.prepare('SELECT * FROM bookings WHERE date>=? ORDER BY date,start,machine_id LIMIT 500').bind(d.today).all()).results,
     complaints:(await db.prepare('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100').all()).results,
@@ -189,9 +191,14 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
    const reason=text(body.reason,500)||(broken?'Отключено администратором.':'Включено администратором.');if(reason.length>500)fail('Комментарий должен быть не длиннее 500 символов.');
    const statements=[db.prepare('INSERT INTO machine_events(id,machine_id,previous_status,status,expected_revision,actor_id,reason,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(id,machine.id,machine.status,body.status,machine.revision,user.id,reason,now),db.prepare('UPDATE machines SET status=?,revision=revision+1 WHERE id=? AND revision=?').bind(body.status,machine.id,machine.revision)];
    if(broken){
-    // Reset the affected residents' existing quota, including earlier washes this
-    // week. A replacement booked after this event counts towards the limit again.
-    statements.push(db.prepare("UPDATE bookings SET quota_exempt=1 WHERE machine_id IN(SELECT id FROM machines WHERE kind='washer') AND date>=? AND date<? AND created_at<=? AND user_id IN(SELECT user_id FROM bookings WHERE machine_id=? AND status IN ('active','frozen') AND date BETWEEN ? AND ?)").bind(bookingWeek(d.today).start,bookingWeek(d.tomorrow).end,now,machine.id,d.today,d.tomorrow));
+    // Only reset charges already in effect for residents affected today or tomorrow.
+    // A replacement booked after the outage starts its own seven-day wait.
+    statements.push(db.prepare(`
+     UPDATE bookings SET quota_exempt=1 WHERE id IN (
+      SELECT id FROM booking_cooldowns WHERE available_at>? AND created_at<=?
+       AND user_id IN(SELECT user_id FROM bookings WHERE machine_id=? AND status IN ('active','frozen') AND date BETWEEN ? AND ?)
+     )
+    `).bind(now,now,machine.id,d.today,d.tomorrow));
     statements.push(db.prepare("UPDATE bookings SET status='frozen',event_id=?,updated_at=? WHERE status='active' AND date>=? AND (machine_id=? OR (?='washer' AND group_id IN(SELECT group_id FROM bookings WHERE machine_id=? AND status='active' AND date>=?)))").bind(id,now,d.today,machine.id,machine.kind,machine.id,d.today));
    }
    statements.push(queueMachineNotice(db,(broken?'break:':'repair:')+id,machineNotice(machine,broken,d.today,d.tomorrow)));
@@ -220,7 +227,9 @@ export async function laundryPOST(req:Request,db:D1Database,runtime:Runtime){
   if(String(e).includes('protected_admin')||String(e).includes('admin_changed'))return response({error:'Действие недоступно: проверьте права администратора.'},403);
   if(String(e).includes('ban_revision'))return response({error:'Блокировка уже изменилась. Обновите список.'},409);
   if(String(e).includes('complaint_rate_limit'))return response({error:'Обращение уже отправлено. Подождите минуту перед следующим.'},429);
-  const message=String(e),constraints:{[key:string]:string}={machine_broken:'Техника сломана. Выберите другую.',schedule_changed:'Расписание изменилось или запись приостановлена.',slot_started:'Это время уже началось или дата недоступна.',booking_conflict:'Время уже занято. Обновите расписание.',weekly_limit:'Разрешена одна стирка в неделю (понедельник–воскресенье).',dryer_without_wash:'Для сушки нужна действующая стирка, которая закончится до начала сушки.',machine_revision:'Статус уже изменился. Обновите страницу.',UNIQUE:'Время уже занято или запись уже существует.'};
+  const message=String(e);
+  if(message.includes('booking_cooldown'))return response({error:'Бесплатная запись доступна через 7 суток после предыдущей записи.',code:'booking_cooldown'},409);
+  const constraints:{[key:string]:string}={machine_broken:'Техника сломана. Выберите другую.',schedule_changed:'Расписание изменилось или запись приостановлена.',slot_started:'Это время уже началось или дата недоступна.',booking_conflict:'Время уже занято. Обновите расписание.',dryer_without_wash:'Для сушки нужна действующая стирка, которая закончится до начала сушки.',machine_revision:'Статус уже изменился. Обновите страницу.',UNIQUE:'Время уже занято или запись уже существует.'};
   for(const [code,error] of Object.entries(constraints))if(message.includes(code))return response({error},409);
   console.error('laundry_mutation_failed');return response({error:'Не удалось сохранить. Обновите страницу и проверьте результат.'},503);
  }

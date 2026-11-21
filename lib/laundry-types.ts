@@ -8,7 +8,7 @@ export type ManagedResident={user_id:string;name:string;username:string;surname:
 export type ResidentPage={items:ManagedResident[];total:number;page:number;pageSize:number};
 export type ResidentQuery={q:string;filter:'all'|'banned';page:number};
 export type LaundryData = {
- today:string;tomorrow:string;nowMinutes:number;tomorrowOpen:boolean;config:Config;revision:number;
+ today:string;tomorrow:string;nowMinutes:number;tomorrowOpen:boolean;bookingAvailableAt:string|null;serverNow:number;config:Config;revision:number;
  days:{date:string;slots:{start:number;end:number}[];blocks:{start:number;end:number;label:string}[]}[];
  machines:Machine[];user:Resident|null;admin:boolean;founder:boolean;banned?:boolean;residentPage?:ResidentPage;adminProfile:{displayName:string}|null;
  profile:{surname:string;dorm:string;room:string}|null;mine:Booking[];adminContacts:string[];

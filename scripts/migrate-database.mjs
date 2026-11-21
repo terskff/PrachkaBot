@@ -8,7 +8,8 @@ export async function migrateFile(file){
   let known=tables();
   const current=known.has('machines')&&db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='booked_by')&&known.has('administrator_contacts');
   const hasQuota=db.prepare('PRAGMA table_info(bookings)').all().some(c=>c.name==='quota_exempt');
-  if(current&&hasQuota&&known.has('resident_bans')&&known.has('resident_ban_events'))return {changed:false};
+  const hasCooldown=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='booking_cooldowns'").get();
+  if(current&&hasQuota&&hasCooldown&&known.has('resident_bans')&&known.has('resident_ban_events'))return {changed:false};
   await mkdir('work/database-backups',{recursive:true});backupPath=resolve('work/database-backups',new Date().toISOString().replace(/[:.]/g,'-')+'.sqlite');
   await backup(db,backupPath);
   db.exec('BEGIN IMMEDIATE');
@@ -21,8 +22,11 @@ export async function migrateFile(file){
     db.exec(await readFile('drizzle/0003_multi_machine.sql','utf8'));
    }
    if(!hasQuota)db.exec(await readFile('drizzle/0004_outage_quota.sql','utf8'));
-   if(tables().has('resident_bans')||tables().has('resident_ban_events'))throw Error('Partial resident ban migration; inspect before continuing.');
-   db.exec(await readFile('drizzle/0005_resident_bans.sql','utf8'));db.exec('COMMIT');return {changed:true,backupPath};
+   known=tables();
+   if(known.has('resident_bans')!==known.has('resident_ban_events'))throw Error('Partial resident ban migration; inspect before continuing.');
+   if(!known.has('resident_bans'))db.exec(await readFile('drizzle/0005_resident_bans.sql','utf8'));
+   if(!hasCooldown)db.exec(await readFile('drizzle/0006_booking_cooldown.sql','utf8'));
+   db.exec('COMMIT');return {changed:true,backupPath};
   }catch(error){db.exec('ROLLBACK');throw error;}
  }finally{db.close();}
 }

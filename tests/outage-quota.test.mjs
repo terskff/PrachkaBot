@@ -6,11 +6,13 @@ import {fixture,owner,resident,details} from './laundry-fixture.mjs';
 const book=(f,id,date,machineId,start,dryer)=>f.call(id,{action:'book',date,machineId,start,dryer,...details});
 const toggle=(f,machineId,status,revision)=>f.call(owner,{action:'machineStatus',machineId,status,revision,reason:'Проверка отключения'});
 
-test('Sunday outage resets both affected weeks, including earlier washes, exactly once',async()=>{
+test('Sunday outage resets the rolling wait exactly once, including an earlier wash',async()=>{
  const f=fixture('2026-11-03T05:00:00Z');try{
   const earlier=await book(f,resident,'2026-11-03',1,1130);assert.equal(earlier.status,200);
+  // A pre-migration reservation can coexist with an earlier booking from a different calendar week.
   f.clock('2026-11-08T14:00:00Z');
-  assert.equal((await book(f,resident,'2026-11-09',1,480)).status,200);
+  const affected=await book(f,'legacy-user','2026-11-09',1,480);assert.equal(affected.status,200);
+  f.db.prepare('UPDATE bookings SET user_id=? WHERE id=?').run(resident,affected.data.id);
   assert.equal((await book(f,resident,'2026-11-08',3,1230)).status,409);
   const event=await toggle(f,1,'broken',1);assert.equal(event.status,200);
   assert.equal(f.db.prepare('SELECT quota_exempt FROM bookings WHERE id=?').get(earlier.data.id).quota_exempt,1);
@@ -18,7 +20,7 @@ test('Sunday outage resets both affected weeks, including earlier washes, exactl
   assert.equal((await book(f,resident,'2026-11-08',3,start)).status,200);
   assert.equal((await toggle(f,1,'broken',2)).data.unchanged,true);
   assert.equal((await book(f,resident,'2026-11-08',2,day.slots.at(-2).start)).status,409);
-  assert.equal((await book(f,resident,'2026-11-09',3,480)).status,200);
+  assert.equal((await book(f,resident,'2026-11-09',3,480)).status,409);
   assert.equal((await book(f,resident,'2026-11-09',2,580)).status,400); // cleaning, never offered
   assert.equal((await book(f,resident,'2026-11-09',2,630)).status,409);
  }finally{f.db.close();}
@@ -75,8 +77,8 @@ test('manual reservations remain private until 08:00, including surname and exac
  }finally{f.db.close();}
 });
 
-test('backfill relieves old weekly blockers but preserves replacement quota and every original field',async()=>{
- const f=fixture('2026-11-03T05:00:00Z');try{
+test('historical outage migration preserves replacement quota and every original field',async()=>{
+ const f=fixture('2026-11-03T05:00:00Z',{through:5});try{
   const earlier=await book(f,resident,'2026-11-03',1,1130);assert.equal(earlier.status,200);
   f.clock('2026-11-08T14:00:00Z');const affected=await book(f,resident,'2026-11-09',1,480);assert.equal(affected.status,200);
   // Emulate an outage recorded by the old release.

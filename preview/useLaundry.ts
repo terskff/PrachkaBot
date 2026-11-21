@@ -6,6 +6,8 @@ import type {LaundryData,ResidentQuery} from '../lib/laundry-types';
 export function useLaundry(local:boolean){
  const [data,setData]=useState<LaundryData|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [role,setRole]=useState<'resident'|'admin'>('resident');
+ const [entryCooldown,setEntryCooldown]=useState('');
+ const entryUser=useRef('');
  const auth=useRef(''),pending=useRef(false),mounted=useRef(false),failed=useRef(false),controller=useRef<AbortController|null>(null),diagnostics=useRef<ReturnType<typeof createLoadDiagnostics>|null>(null),reported=useRef(false);
  const load=useCallback(async()=>{
   if(pending.current||!mounted.current)return;
@@ -15,7 +17,8 @@ export function useLaundry(local:boolean){
   try{
    let value:LaundryData;
    if(local){
-    const session=await fetch('/api/local-session?role='+role,{signal:AbortSignal.any([current.signal,AbortSignal.timeout(10000)])});
+    const demo=new URLSearchParams(window.location.search).get('demo')==='cooldown';
+    const session=await fetch('/api/local-session?role='+role+(demo?'&demo=cooldown':''),{signal:AbortSignal.any([current.signal,AbortSignal.timeout(10000)])});
     if(!session.ok)throw new Error('Локальный API не запущен. Запустите start-local.cmd.');
     auth.current=(await session.json() as {initData:string}).initData;
     const r=await fetch('/api/app',{headers:{'x-telegram-init-data':auth.current},signal:AbortSignal.any([current.signal,AbortSignal.timeout(15000)])});
@@ -24,7 +27,14 @@ export function useLaundry(local:boolean){
     value=await loadSchedule<LaundryData>({signal:current.signal,diagnostics:log,validate:isLaundryData});
     auth.current=telegram()?.initData||'';
    }
-   if(mounted.current&&!current.signal.aborted){setData(value);setError('');failed.current=false;log.record('load_ok');if(!local&&!reported.current){reported.current=true;void sendLoadReport(log.snapshot());}}
+   if(mounted.current&&!current.signal.aborted){
+    if(value.user&&entryUser.current!==value.user.id){
+     entryUser.current=value.user.id;
+     setEntryCooldown(value.bookingAvailableAt?`${value.user.id}:${value.bookingAvailableAt}`:'');
+    }
+    setData(value);setError('');failed.current=false;log.record('load_ok');
+    if(!local&&!reported.current){reported.current=true;void sendLoadReport(log.snapshot());}
+   }
   }catch(e){if(mounted.current&&!current.signal.aborted){failed.current=true;setError(e instanceof Error?e.message:'Не удалось загрузить расписание.');log.record('load_failed');if(!local)void sendLoadReport(log.snapshot());}}
   finally{if(controller.current===current){controller.current=null;pending.current=false;}}
  },[local,role]);
@@ -66,5 +76,5 @@ export function useLaundry(local:boolean){
   const r=await fetch(path,{headers:{'x-telegram-init-data':auth.current},signal});
   const result=await r.json() as LaundryData&{error?:string};if(!r.ok)throw Error(result.error);if(!isLaundryData(result))throw Error('Некорректный ответ API.');return result;
  },[local]);
- return {data,error,notice,busy,load,mutate,readDay,readUsers,role,setRole,clearFeedback:()=>{setNotice('');setError('');}};
+ return {data,entryCooldown,error,notice,busy,load,mutate,readDay,readUsers,role,setRole,clearFeedback:()=>{setNotice('');setError('');}};
 }

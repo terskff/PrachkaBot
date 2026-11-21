@@ -48,6 +48,9 @@ svg { flex-shrink: 0; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 26px; color: #18243e; font-family: Manrope, Arial, sans-serif; }
 .page-heading h1 { font-size: 32px; letter-spacing: -1.3px; font-weight: 800; line-height: 1.4; }
 .heading-icon { color: #174ee4; border: 1px solid #dce5fc; padding: 12px; border-radius: 50%; display: flex; }
+.paid-booking-offer { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; margin-bottom:16px; border-radius:14px; background:#174ee4; color:#fff; font-size:14px; line-height:1.45; }
+.paid-booking-offer strong { display:block; margin-top:4px; }
+.paid-booking-offer:hover { background:#123db3; }
 .important-rule { display: flex; align-items: flex-start; gap: 14px; background: #e9f0ff; border: 1px solid #bbcdfa; border-left: 5px solid #174ee4; border-radius: 16px; padding: 18px 20px; margin-bottom: 19px; color: #173f9f; font-family: Manrope, Arial, sans-serif; }
 .important-rule > svg { margin-top: 2px; }
 .important-rule p { font-size: 14px; line-height: 1.55; }
@@ -138,6 +141,32 @@ svg { flex-shrink: 0; }
 .bottom-rules { display: flex; align-items: flex-start; gap: 8px; margin: 26px 0 8px; padding-top: 19px; border-top: 1px solid var(--line); color: #8995ab; }
 .bottom-rules > svg { margin-top: 1px; }
 .bottom-rules p { font-size: 10px; line-height: 1.6; }
+.cooldown-banner { display:flex; width:100%; align-items:center; gap:12px; margin:0 0 16px; padding:12px 14px; border:1px solid #d8e4fa; border-radius:14px; background:#edf4ff; color:#234783; text-align:left; }
+.cooldown-banner-icon { display:grid; place-items:center; flex:0 0 36px; height:36px; border-radius:12px; background:#dceaff; color:#2257bd; }
+.cooldown-banner > span:nth-child(2) { display:grid; gap:3px; flex:1; }
+.cooldown-banner strong { font-size:13px; }
+.cooldown-banner > span > span { font-size:12px; font-variant-numeric:tabular-nums; }
+.cooldown-banner:hover { background:#e5efff; }
+.cooldown-dialog { position:fixed; inset:0; margin:auto; padding:0; width:min(440px,calc(100% - 32px)); max-height:calc(100dvh - 32px); border:1px solid #e0e9fa; border-radius:24px; background:#fff; color:#18243e; box-shadow:0 24px 80px #142c5750; overflow:auto; }
+.cooldown-dialog::backdrop { background:#15274688; }
+.cooldown-card { position:relative; padding:25px 24px 24px; text-align:center; }
+.cooldown-close { position:absolute; top:12px; right:12px; display:grid; place-items:center; width:40px; height:40px; border-radius:50%; background:#f0f4fb; color:#415371; }
+.cooldown-close:hover { background:#e3ebfa; }
+.cooldown-illustration { position:relative; display:grid; place-items:center; width:64px; height:64px; margin:0 auto 16px; border-radius:22px; background:#e6f0ff; color:#245ccd; }
+.cooldown-illustration svg:nth-child(2) { position:absolute; top:7px; right:5px; padding:1px; border-radius:4px; background:#e6f0ff; }
+.cooldown-card h2 { margin:0; font-size:clamp(20px,5.2vw,26px); line-height:1.25; letter-spacing:-.035em; }
+.cooldown-unlock { margin:8px 0 18px; color:#526582; font-size:13px; }
+.cooldown-timer { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; padding:8px; border:1px solid #e0eaff; border-radius:17px; background:#f2f6ff; }
+.cooldown-timer > div { display:grid; gap:4px; justify-items:center; padding:10px 0; }
+.cooldown-timer strong { color:#174ba8; font-size:clamp(23px,8vw,32px); line-height:1; font-variant-numeric:tabular-nums; }
+.cooldown-timer span { color:#526582; font-size:11px; font-weight:650; }
+.cooldown-paid { display:grid; gap:10px; margin-top:19px; font-size:12px; color:#526582; }
+.cooldown-paid p { display:flex; justify-content:center; align-items:center; gap:7px; }
+.cooldown-paid p svg { flex:none; color:#b75079; }
+.cooldown-paid a { display:flex; justify-content:center; align-items:center; gap:8px; min-height:46px; padding:10px 12px; border-radius:12px; background:#174ee4; color:#fff; font-size:14px; font-weight:750; text-decoration:none; }
+.cooldown-paid a:hover { background:#123db3; }
+.cooldown-close:focus-visible,.cooldown-paid a:focus-visible,.cooldown-banner:focus-visible { outline:2px solid #174ee4; outline-offset:3px; }
+@media(max-width:360px) { .cooldown-card { padding-inline:16px; } }
 .site-footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px 0 28px; font-size: 10px; color: #96a1b2; }
 .site-footer strong { font-weight: 500; color: #758399; margin-left: 2px; }
 .footer-dot { padding: 0 8px; }

@@ -4,9 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {runInNewContext} from 'node:vm';
 export const owner='990001',delegate='990002',resident='990003';
 export const details={surname:'Иванов',dorm:'14',room:'502'};
-export function fixture(initial='2026-10-07T05:00:00Z'){
+export function fixture(initial='2026-10-07T05:00:00Z',{through=Infinity}={}){
  let iso=initial;const db=new DatabaseSync(':memory:');db.function('test_now',()=>iso);
- for(const name of readdirSync('drizzle').filter(n=>n.endsWith('.sql')).sort()){
+ for(const name of readdirSync('drizzle').filter(n=>n.endsWith('.sql')&&Number(n.slice(0,4))<=through).sort()){
   if(name.startsWith('0003')){db.prepare('INSERT INTO admin VALUES(1,?)').run(owner);db.prepare('INSERT INTO delegated_admins VALUES(?,?,?)').run(delegate,owner,iso);}
   db.exec(readFileSync('drizzle/'+name,'utf8').replaceAll("'now'",'test_now()'));
  }
